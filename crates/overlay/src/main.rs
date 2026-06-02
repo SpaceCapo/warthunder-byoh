@@ -951,10 +951,14 @@ fn run_gpu_mode() {
     // Always check for app updates in the background (independent of setup state).
     {
         let pending_arc = pending_app_update.clone();
+        // Prefer an injected BYOH_BUILD_VERSION; fall back to the crate version
+        // so builds that don't set it still work.
+        let local_ver: &'static str = option_env!("BYOH_BUILD_VERSION")
+            .unwrap_or(env!("CARGO_PKG_VERSION"));
         std::thread::Builder::new()
             .name("app-check".to_string())
             .spawn(move || {
-                if let Some(update) = core_client::check_app_update_available() {
+                if let Some(update) = core_client::check_app_update_available(local_ver) {
                     if let Ok(mut lock) = pending_arc.lock() {
                         *lock = Some(update);
                     }
