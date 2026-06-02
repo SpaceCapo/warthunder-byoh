@@ -55,6 +55,9 @@ pub use fm_update::{
     fm_base_dir, read_fm_version_tag,
 };
 
+pub mod app_update;
+pub use app_update::check_app_update_available;
+
 // ── Field catalog ─────────────────────────────────────────────────────────────
 
 /// One entry in `fields.json` — describes a single raw API field.
