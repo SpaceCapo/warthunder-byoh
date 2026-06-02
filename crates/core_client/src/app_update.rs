@@ -35,8 +35,8 @@ fn parse_semver(s: &str) -> Option<(u32, u32, u32)> {
 /// `None` when already up to date or on any network/parse error.
 ///
 /// Call this on a background thread — it makes a blocking HTTP request.
-pub fn check_app_update_available() -> Option<(String, String)> {
-    let local_version = env!("CARGO_PKG_VERSION");
+pub fn check_app_update_available(local_version: &str) -> Option<(String, String)> {
+    eprintln!("[app_update] local_version: {}", local_version);
 
     let http = reqwest::blocking::Client::builder()
         .timeout(std::time::Duration::from_secs(15))
