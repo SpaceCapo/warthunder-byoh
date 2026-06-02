@@ -82,6 +82,38 @@ fn parse_overlay_args() {
 
 static DEBUG_MODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 
+// ─── Single-instance guard ────────────────────────────────────────────────────
+
+/// Acquire the single-instance lock.  Returns the guard on success (caller
+/// must keep it alive for the process lifetime).  Exits the process if another
+/// instance is already running.
+fn acquire_single_instance() -> single_instance::SingleInstance {
+    let instance = single_instance::SingleInstance::new("warthunder-byoh")
+        .expect("SingleInstance::new failed");
+    if !instance.is_single() {
+        show_already_running_error();
+        std::process::exit(1);
+    }
+    instance
+}
+
+/// Show a platform-appropriate "already running" error and return.
+fn show_already_running_error() {
+    #[cfg(feature = "windows-glue")]
+    {
+        use windows::core::PCWSTR;
+        use windows::Win32::UI::WindowsAndMessaging::{MessageBoxW, MB_ICONWARNING, MB_OK};
+        fn w(s: &str) -> Vec<u16> { s.encode_utf16().chain(Some(0)).collect() }
+        let text  = w("War Thunder BYOH is already running.");
+        let title = w("War Thunder BYOH");
+        unsafe {
+            MessageBoxW(None, PCWSTR(text.as_ptr()), PCWSTR(title.as_ptr()),
+                        MB_ICONWARNING | MB_OK);
+        }
+    }
+    eprintln!("warthunder-byoh is already running — exiting.");
+}
+
 // ─── GPU modules (feature = "gpu") ───────────────────────────────────────────
 
 
@@ -212,6 +244,9 @@ struct GpuApp {
     /// was needed) and should be run in a background thread once the overlay
     /// windows are first created.
     fm_update_deferred: bool,
+    /// Pending app (overlay binary) update found by background check thread.
+    /// `Some((remote_tag, html_url))` when a newer release exists on GitHub.
+    pending_app_update: Arc<std::sync::Mutex<Option<(String, String)>>>,
     /// Last known `HMONITOR` (as raw isize) for the settings window, used to
     /// detect monitor crossings and refresh the taskbar button placement.
     settings_monitor: Option<isize>,
@@ -235,6 +270,7 @@ impl GpuApp {
         pending_window_defs: Arc<std::sync::Mutex<Option<Vec<WindowDef>>>>,
         indicators_path: Option<PathBuf>,
         setup_needs: Option<core_client::SetupNeeds>,
+        pending_app_update: Arc<std::sync::Mutex<Option<(String, String)>>>,
     ) -> Self {
         let fm_update_deferred = setup_needs.as_ref().map_or(false, |n| n.any());
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
@@ -268,6 +304,7 @@ impl GpuApp {
             setup_needs,
             setup_wizard: None,
             fm_update_deferred,
+            pending_app_update,
             settings_monitor: None,
         }
     }
@@ -439,6 +476,7 @@ impl GpuApp {
                     self.app_config.clone(),
                     self.reload_requested.clone(),
                     self.reload_error.clone(),
+                    self.pending_app_update.clone(),
                     core_client::config_dir(),
                     core_client::fm_dir(),
                     hint_pos,
@@ -888,9 +926,9 @@ fn run_gpu_mode() {
     let fm_reload_needed: Arc<std::sync::atomic::AtomicBool> =
         Arc::new(std::sync::atomic::AtomicBool::new(false));
 
-    // If no setup wizard will run, kick off the update check immediately in a
-    // background thread.  Otherwise, GpuApp defers the check until after the
-    // wizard completes (see `create_overlay_windows`).
+    // If no setup wizard will run, kick off the update checks immediately in
+    // background threads.  Otherwise, GpuApp defers the FM check until after
+    // the wizard completes (see `create_overlay_windows`).
     if !setup_needs.any() {
         let fm_base = core_client::fm_base_dir();
         let pending_arc = pending_fm_update.clone();
@@ -898,6 +936,25 @@ fn run_gpu_mode() {
             .name("fm-check".to_string())
             .spawn(move || {
                 if let Some(update) = core_client::check_fm_update_available(&fm_base) {
+                    if let Ok(mut lock) = pending_arc.lock() {
+                        *lock = Some(update);
+                    }
+                }
+            })
+            .ok();
+    }
+
+    // Shared arc for app self-update notification UI.
+    let pending_app_update: Arc<std::sync::Mutex<Option<(String, String)>>> =
+        Arc::new(std::sync::Mutex::new(None));
+
+    // Always check for app updates in the background (independent of setup state).
+    {
+        let pending_arc = pending_app_update.clone();
+        std::thread::Builder::new()
+            .name("app-check".to_string())
+            .spawn(move || {
+                if let Some(update) = core_client::check_app_update_available() {
                     if let Ok(mut lock) = pending_arc.lock() {
                         *lock = Some(update);
                     }
@@ -997,6 +1054,7 @@ fn run_gpu_mode() {
             pending_window_defs,
             indicators_path,
             Some(setup_needs),
+            pending_app_update,
         ))
         .expect("run app");
 }
@@ -1027,6 +1085,7 @@ fn main() {
     eprintln!("warthunder-byoh {}", env!("BYOH_BUILD_VERSION"));
     #[cfg(feature = "windows-glue")]
     setup_console();
+    let _instance_guard = acquire_single_instance();
     run_gpu_mode();
 }
 
@@ -1087,6 +1146,7 @@ fn main() {
     parse_overlay_args();
     eprintln!("warthunder-byoh {}", env!("BYOH_BUILD_VERSION"));
     setup_console();
+    let _instance_guard = acquire_single_instance();
     run_gdi_setup_wizard();
     let window_defs = core_client::load_window_defs(None);
     if window_defs.is_empty() {
@@ -1890,6 +1950,7 @@ fn main() {
     parse_overlay_args();
     eprintln!("warthunder-byoh {} — Linux overlay not yet implemented, running CLI poller",
               env!("BYOH_BUILD_VERSION"));
+    let _instance_guard = acquire_single_instance();
     run_cli_setup_wizard();
     run_cli_mode();
 }
@@ -1898,6 +1959,7 @@ fn main() {
 fn main() {
     parse_overlay_args();
     eprintln!("warthunder-byoh {}", env!("BYOH_BUILD_VERSION"));
+    let _instance_guard = acquire_single_instance();
     run_cli_setup_wizard();
     run_cli_mode();
 }

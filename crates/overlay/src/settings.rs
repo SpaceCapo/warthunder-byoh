@@ -58,6 +58,9 @@ pub struct SettingsWindow {
     reload_error: Arc<Mutex<Option<String>>>,
     /// Currently displayed reload-error message (shown in a modal until dismissed).
     displayed_error: Option<String>,
+    /// Pending app (overlay binary) update found by the background check thread.
+    /// `Some((remote_tag, html_url))` when a newer release exists on GitHub.
+    pending_app_update: Arc<Mutex<Option<(String, String)>>>,
     /// Platform-specific directory for config files (indicators.json, config.json).
     config_dir: std::path::PathBuf,
     /// Platform-specific directory for FM database files.
@@ -76,6 +79,7 @@ impl SettingsWindow {
         app_config: Arc<RwLock<core_client::AppConfig>>,
         reload_requested: Arc<AtomicBool>,
         reload_error: Arc<Mutex<Option<String>>>,
+        pending_app_update: Arc<Mutex<Option<(String, String)>>>,
         config_dir: std::path::PathBuf,
         fm_dir: std::path::PathBuf,
         // Optional position hint so the window opens on the same monitor as the
@@ -150,6 +154,7 @@ impl SettingsWindow {
             reload_requested,
             reload_error,
             displayed_error: None,
+            pending_app_update,
             config_dir,
             fm_dir,
         })
@@ -225,6 +230,12 @@ impl SettingsWindow {
             .map(|g| *g)
             .unwrap_or(None);
 
+        // Snapshot app update state.
+        let pending_app_update_snap = self.pending_app_update
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or(None);
+
         let mut install_triggered = false;
 
         let full_output = self.egui_ctx.run(raw_input, |ui_ctx| {
@@ -236,6 +247,7 @@ impl SettingsWindow {
                 pending_update_snap.as_ref().map(|(t, _)| t.as_str()),
                 install_progress_snap,
                 &mut install_triggered,
+                pending_app_update_snap.as_ref().map(|(t, u)| (t.as_str(), u.as_str())),
                 &mut active_tab,
                 &mut config,
                 &mut config_changed,
@@ -358,6 +370,8 @@ fn build_ui(
     install_progress: Option<f32>,
     // Set to `true` when the user clicks the Install button.
     install_triggered: &mut bool,
+    // `Some((remote_tag, html_url))` when an app update is available.
+    pending_app_update: Option<(&str, &str)>,
     active_tab: &mut SettingsTab,
     config: &mut core_client::AppConfig,
     config_changed: &mut bool,
@@ -440,6 +454,22 @@ fn build_ui(
                         ui.add_space(4.0);
                         if ui.button("  Install FM update  ").clicked() {
                             *install_triggered = true;
+                        }
+                    }
+
+                    // App (overlay binary) update notification.
+                    if let Some((remote_tag, html_url)) = pending_app_update {
+                        ui.add_space(6.0);
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "App update available: {} -> {remote_tag}",
+                                env!("CARGO_PKG_VERSION")
+                            ))
+                            .color(egui::Color32::from_rgb(100, 210, 255)),
+                        );
+                        ui.add_space(4.0);
+                        if ui.button("  Open download page  ").clicked() {
+                            open_url(html_url);
                         }
                     }
 
@@ -593,4 +623,26 @@ fn open_folder(path: &std::path::Path) {
     // Silently no-op on unknown platforms.
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
     { let _ = path; }
+}
+
+/// Open a URL in the system default browser (best-effort).
+fn open_url(url: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let _ = std::process::Command::new("cmd")
+            .args(["/c", "start", "", url])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn();
+    }
+
+    #[cfg(target_os = "macos")]
+    { let _ = std::process::Command::new("open").arg(url).spawn(); }
+
+    #[cfg(target_os = "linux")]
+    { let _ = std::process::Command::new("xdg-open").arg(url).spawn(); }
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    { let _ = url; }
 }

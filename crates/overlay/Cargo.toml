@@ -13,8 +13,9 @@ path = "src/main.rs"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dependencies]
-clap = { version = "4", features = ["derive"] }
-winit = "0.30"
+clap        = { version = "4", features = ["derive"] }
+single-instance = "0.3"
+winit       = "0.30"
 raw-window-handle = "0.6"
 core_client = { path = "../core_client" }
 crossbeam-channel = "0.5"
