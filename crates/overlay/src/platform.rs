@@ -386,9 +386,16 @@ pub fn set_click_through(window: &winit::window::Window, click_through: bool) {
             }
         }
     }
-    // Linux (X11/Wayland): no-op for now.
-    // TODO: X11 xcb input shape; Wayland has no standard protocol yet.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(target_os = "linux")]
+    {
+        // winit uses the X11 input shape or the Wayland surface input region.
+        if let Err(e) = window.set_cursor_hittest(!click_through) {
+            eprintln!("[gpu] could not set click-through on {:?}: {e}", window.id());
+        }
+        // The Wayland input region takes effect on the next surface commit.
+        window.request_redraw();
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "linux")))]
     let _ = (window, click_through);
 }
 
@@ -440,12 +447,12 @@ pub fn set_overlay_level(window: &winit::window::Window, active: bool) {
     let _ = (window, active);
 }
 
-/// On non-Windows platforms there is no War Thunder foreground check;
-/// always return `true` so overlay windows are visible.
+/// Detect game focus on X11 or macOS. Native Wayland detached panels don't
+/// call this: XWayland can't report which native Wayland window is focused.
 #[cfg(not(feature = "windows-glue"))]
 pub fn is_warthunder_foreground() -> bool {
     #[cfg(target_os = "linux")]
-    { return linux::is_warthunder_foreground(); }
+    { return linux::x11_foreground().unwrap_or(false); }
 
     #[cfg(target_os = "macos")]
     { return macos::is_warthunder_foreground(); }
@@ -458,35 +465,9 @@ pub fn is_warthunder_foreground() -> bool {
 
 #[cfg(target_os = "linux")]
 mod linux {
-    /// Returns `true` if War Thunder (`aces`) is the foreground app.
-    ///
-    /// - Under X11: checks the `_NET_ACTIVE_WINDOW` property to find the focused
-    ///   window, reads its `_NET_WM_PID`, then checks `/proc/<pid>/comm`.
-    /// - Under Wayland (or if X11 detection fails): checks whether any process
-    ///   named `aces` is currently running, since Wayland does not expose focus
-    ///   to other clients.
-    pub fn is_warthunder_foreground() -> bool {
-        // If WAYLAND_DISPLAY is set but DISPLAY is not, skip the X11 path.
-        let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
-        let has_x11     = std::env::var_os("DISPLAY").is_some();
-
-        if has_x11 {
-            if let Some(result) = x11_foreground() {
-                return result;
-            }
-        }
-
-        if has_wayland || has_x11 {
-            // X11 check failed or Wayland-only: fall back to process existence.
-            return is_aces_running();
-        }
-
-        true
-    }
-
     /// Check the `_NET_ACTIVE_WINDOW` -> `_NET_WM_PID` -> `/proc/<pid>/comm` chain.
-    /// Returns `None` if X11 is unavailable or any step fails.
-    fn x11_foreground() -> Option<bool> {
+    /// Returns `None` if X11 doesn't report an active window with a readable PID.
+    pub(super) fn x11_foreground() -> Option<bool> {
         use x11rb::connection::Connection;
         use x11rb::protocol::xproto::{AtomEnum, ConnectionExt as _};
 
@@ -516,16 +497,6 @@ mod linux {
         // Check the process name.
         let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
         Some(is_warthunder_name(comm.trim()))
-    }
-
-    /// Scan `/proc/*/comm` for any running process whose name looks like WT.
-    fn is_aces_running() -> bool {
-        let Ok(dir) = std::fs::read_dir("/proc") else { return false };
-        dir.filter_map(|e| e.ok())
-            .any(|e| {
-                let comm = std::fs::read_to_string(e.path().join("comm")).unwrap_or_default();
-                is_warthunder_name(comm.trim())
-            })
     }
 
     fn is_warthunder_name(name: &str) -> bool {

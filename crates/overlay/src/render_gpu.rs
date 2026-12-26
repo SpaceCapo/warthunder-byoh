@@ -616,6 +616,7 @@ impl GpuSurfaceState {
 pub fn render_surface(
     ctx: &mut GpuContext,
     state: &mut GpuSurfaceState,
+    window: &winit::window::Window,
     rows: &[DisplayRow],
     blink: bool,
     win_style: Option<&core_client::RenderStyle>,
@@ -671,6 +672,7 @@ pub fn render_surface(
     }
 
     ctx.queue.submit(std::iter::once(encoder.finish()));
+    window.pre_present_notify();
     output.present();
     Ok((win_w, win_h))
 }

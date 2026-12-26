@@ -19,7 +19,7 @@ Displays real-time flight data, vehicle statistics, and session information dire
  - **Persistent config** — `config.json` (next to `indicators.json`) stores visibility preferences (eg. `always_show`, `show_when_byoh_foreground`, `only_during_mission`). The settings UI exposes the most-used toggles; the mission-only toggle is currently hidden in the UI while mission-polling is stabilised but the config key remains supported.
 - **Flight model database** — CSV database of 1,537 aircraft with display names, types, and performance parameters; auto-updates from [warthunder-byo-fm](https://github.com/SpaceCapo/warthunder-byo-fm) releases on startup
 - **Field catalog** — scraped catalog of all known War Thunder local API fields (`data/fields.json`)
-- **Cross-platform** — builds for Windows (x86_64), Linux (glibc and musl static), and macOS via Docker cross-compilation
+- **Cross-platform** — GPU builds for Windows, macOS, and Linux; on Linux, the in-game HUD uses composited X11/XWayland and native Wayland uses detached panels
 - **Local-only by default** — queries only the game's own `localhost` API; no data leaves your machine
 
 ---
@@ -116,6 +116,14 @@ warthunder-byoh.exe
 ```
 
 Start War Thunder first. The overlay will display a graceful offline state when the game is not running and automatically pick up data once it is.
+
+### Linux desktop modes
+
+- **Native Wayland (default on Wayland sessions):** BYOH opens movable, resizable telemetry panels. Use the title bars to move them, for example to a second monitor. These windows don't follow game focus or use the `x`/`y` settings; the compositor decides where they appear and how they stack. Native Wayland is not an automatic in-game overlay.
+- **X11 overlay:** On an Xorg session, run the GPU binary as usual. On a Wayland session with XWayland, run `./warthunder-byoh --x11` to request the X11 overlay. Use a compositor and start the game in borderless/windowed mode. Stacking still depends on the compositor. If X11 can't see the game's focus, enable **Always show overlay** in Settings. To position the HUD while BYOH is focused, enable **Show overlay when BYOH is focused**.
+- **Click-through:** In BYOH **Settings**, check **Click through HUD** to pass pointer input through the HUD. Uncheck it there to move or resize again. You can also turn it on with **Insert** while a HUD window has keyboard focus. Settings stays interactive. In detached Wayland mode this applies to the panel content, not the compositor's title bar or borders.
+
+These instructions use the Linux GPU executable `warthunder-byoh`. The `-glibc` and `-musl` alternate executables are CLI pollers, not graphical HUDs.
 
 ---
 

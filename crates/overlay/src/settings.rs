@@ -34,6 +34,9 @@ pub struct SettingsWindow {
     show_about: bool,
     /// Set to true when the user clicks File -> Exit.
     pub exit_requested: bool,
+    /// Linux-only, session-local HUD input control. Settings itself stays interactive.
+    pub hud_click_through: Option<bool>,
+    wayland_detached: bool,
     /// FM database version tag (e.g. "v2.55.1.88"), empty if unavailable.
     /// Wrapped in Arc<Mutex> so the background FM-update thread can write a
     /// fresh tag after the deferred update completes.
@@ -85,6 +88,7 @@ impl SettingsWindow {
         // Optional position hint so the window opens on the same monitor as the
         // overlay windows (and therefore appears in the correct per-monitor taskbar).
         hint_pos: Option<winit::dpi::LogicalPosition<i32>>,
+        wayland_detached: bool,
     ) -> Option<Self> {
         let mut attrs = WindowAttributes::default()
             .with_title("War Thunder BYOH")
@@ -145,6 +149,8 @@ impl SettingsWindow {
             surface_config,
             show_about: false,
             exit_requested: false,
+            hud_click_through: cfg!(target_os = "linux").then_some(false),
+            wayland_detached,
             fm_version_tag,
             pending_fm_update,
             fm_install_progress,
@@ -195,6 +201,7 @@ impl SettingsWindow {
         let mut show_about = self.show_about;
         let mut exit_requested = self.exit_requested;
         let mut active_tab = self.active_tab;
+        let mut hud_click_through = self.hud_click_through;
 
         // Check the reload-error channel; latch any new message into local state.
         if let Ok(mut slot) = self.reload_error.try_lock() {
@@ -249,6 +256,8 @@ impl SettingsWindow {
                 &mut install_triggered,
                 pending_app_update_snap.as_ref().map(|(t, u)| (t.as_str(), u.as_str())),
                 &mut active_tab,
+                hud_click_through.as_mut(),
+                self.wayland_detached,
                 &mut config,
                 &mut config_changed,
                 &reload_requested,
@@ -257,6 +266,8 @@ impl SettingsWindow {
                 &fm_dir,
             );
         });
+
+        self.hud_click_through = hud_click_through;
 
         // Spawn the install thread when the user clicked Install.
         if install_triggered {
@@ -373,6 +384,8 @@ fn build_ui(
     // `Some((remote_tag, html_url))` when an app update is available.
     pending_app_update: Option<(&str, &str)>,
     active_tab: &mut SettingsTab,
+    hud_click_through: Option<&mut bool>,
+    wayland_detached: bool,
     config: &mut core_client::AppConfig,
     config_changed: &mut bool,
     reload_requested: &Arc<AtomicBool>,
@@ -493,23 +506,34 @@ fn build_ui(
             SettingsTab::Settings => {
                 ui.add_space(8.0);
 
-                ui.label("Overlay visibility:");
-                ui.add_space(4.0);
+                if wayland_detached {
+                    ui.label("Wayland: detached HUD panels. Move them using their title bars.");
+                    ui.label("For an in-game overlay, relaunch with --x11 if XWayland is available.");
+                    ui.add_space(4.0);
+                } else {
+                    ui.label("Overlay visibility:");
+                    ui.add_space(4.0);
 
-                if ui.checkbox(
-                    &mut config.always_show,
-                    "Always show overlay",
-                ).on_hover_text("Show indicator windows regardless of War Thunder focus or mission state.")
-                .changed() {
-                    *config_changed = true;
+                    if ui.checkbox(
+                        &mut config.always_show,
+                        "Always show overlay",
+                    ).on_hover_text("Show indicator windows regardless of War Thunder focus or mission state.")
+                    .changed() {
+                        *config_changed = true;
+                    }
+
+                    if ui.checkbox(
+                        &mut config.show_when_byoh_foreground,
+                        "Show overlay when BYOH is focused",
+                    ).on_hover_text("Also show indicator windows when this settings window has focus.\nUseful for positioning or testing indicators.")
+                    .changed() {
+                        *config_changed = true;
+                    }
                 }
 
-                if ui.checkbox(
-                    &mut config.show_when_byoh_foreground,
-                    "Show overlay when BYOH is focused",
-                ).on_hover_text("Also show indicator windows when this settings window has focus.\nUseful for positioning or testing indicators.")
-                .changed() {
-                    *config_changed = true;
+                if let Some(click_through) = hud_click_through {
+                    ui.checkbox(click_through, "Click through HUD")
+                        .on_hover_text("Disable HUD pointer input. Uncheck here to drag or resize the HUD again.");
                 }
 
                 // TODO: mission polling is not yet reliable — checkbox hidden until fixed.
