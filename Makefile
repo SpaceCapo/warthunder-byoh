@@ -2,7 +2,6 @@ SHELL := /usr/bin/env bash
 PROJECT     := overlay
 BIN         := warthunder-byoh
 RELEASE_DIR := release
-MACOS_SDK_DEFAULT=/tmp/MacOSX26.1.sdk.tar.xz
 
 # ── Git-derived build version (computed on the host, before Docker runs) ───────
 # Mirrors the logic in crates/overlay/build.rs:
@@ -186,12 +185,8 @@ gpu-deploy: windows-deploy
 # ── macOS build + .app bundle ─────────────────────────────────────────────────
 MACOS_TARGET_VOL := wt-macos-target
 
-# macOS cross-build uses a dedicated builder image that layers the osxcross
-# toolchain (from crazymax/osxcross:latest-ubuntu) on top of Ubuntu + Rust.
-# No external SDK tarball is required — it is baked into the crazymax image.
-# After the Docker build the release dir is chowned back to the calling user
-# so subsequent host-side operations (mac-app, cp) work without sudo.
-macos:
+# The pinned osxcross builder includes the SDK and target compiler wrappers.
+macos: mac-pkg-dir
 	@echo "Building macOS builder image..."
 	docker build -t wt-macos-builder:latest docker/macos
 	@echo "Building macOS universal binary (x86_64 + aarch64) using wt-macos-builder image..."
@@ -199,23 +194,21 @@ macos:
 	  -v $(CARGO_REG_VOL):/cargo-reg -e CARGO_HOME=/cargo-reg \
 	  -v $(MACOS_TARGET_VOL):/work/target \
 	  -e GIT_VERSION="$(GIT_VERSION)" \
-	  wt-macos-builder:latest bash -lc \
-	  "cargo build --features render,gpu --release --target x86_64-apple-darwin -p $(PROJECT) \
-	   && cargo build --features render,gpu --release --target aarch64-apple-darwin -p $(PROJECT) \
-	   && mkdir -p $(RELEASE_DIR)/macos \
+	  wt-macos-builder:latest bash -c \
+	  "cargo build --locked --features render,gpu --release --target x86_64-apple-darwin -p $(PROJECT) \
+	   && cargo build --locked --features render,gpu --release --target aarch64-apple-darwin -p $(PROJECT) \
 	   && lipo -create \
 	        target/x86_64-apple-darwin/release/$(BIN) \
 	        target/aarch64-apple-darwin/release/$(BIN) \
 	        -output $(RELEASE_DIR)/macos/$(BIN) \
-	   && chown -R $$(id -u):$$(id -g) $(RELEASE_DIR)/macos 2>/dev/null || true"
-	@# Fall back to host chown if the in-container chown didn't cover it.
-	@chown -R "$(shell id -u):$(shell id -g)" "$(RELEASE_DIR)/macos" 2>/dev/null || true
+	   && lipo $(RELEASE_DIR)/macos/$(BIN) -verify_arch x86_64 arm64 \
+	   && (chown $$(id -u):$$(id -g) $(RELEASE_DIR)/macos/$(BIN) 2>/dev/null || true)"
 
 # Bundle the macOS binary into a .app with icon and Info.plist.
 # Run after `make macos` (or `make mac-app` which calls macos first).
-mac-app: mac-pkg-dir macos
+mac-app: macos
 	@echo "Packaging macOS .app bundle..."
-	@APP="$(RELEASE_DIR)/macos/War Thunder BYOH.app"; \
+	@set -e; APP="$(RELEASE_DIR)/macos/War Thunder BYOH.app"; \
 	mkdir -p "$$APP/Contents/MacOS/fm" "$$APP/Contents/Resources"; \
 	cp "$(RELEASE_DIR)/macos/$(BIN)" "$$APP/Contents/MacOS/$(BIN)"; \
 	cp "$(ICON_ICNS)" "$$APP/Contents/Resources/app.icns"; \
