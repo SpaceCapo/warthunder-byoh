@@ -32,3 +32,11 @@ Reviewed the committed product tree at `b9062e7` on 2026-12-26 UTC. This was a r
 - WSLg XWayland smoke with software Vulkan: launched the actual GPU binary with `--x11`; queried the HUD's X11 input shape and observed zero rectangles when hidden, one when visible and unlocked.
 - WSLg native Wayland smoke: observed the detached toplevel and an empty input region requested for hidden HUD content. A short software Vulkan launch completed, but repeated launches were not reliable: WSLg logged Weston terminating with signal 11 in failed runs. This does not establish native Wayland stability; use `--x11` as the workaround on that WSLg setup.
 - Still to verify on a native Linux desktop with War Thunder: borderless stacking, focus changes and repositioning with the HUD unlocked, and lock/unlock through Settings. Verify on both an X11 session and a Wayland compositor. The 16 ms poller interval did not change.
+
+## macOS release build failure
+
+[GitHub Actions job 160482852917](https://github.com/SpaceCapo/warthunder-byoh/actions/runs/51906847595/job/160482852917) failed at `8b7c8ec`: `ring` could not invoke `x86_64-apple-darwin25.1-clang`. The exact osxcross image in the job uses SDK 26.5 and Darwin 25.5 tool names; the old Dockerfile still specified SDK 26.1 and Darwin 25.1. Separately, a trailing `|| true` hid the compiler failure from Make and let packaging proceed without a binary.
+
+The builder now pins the inspected image, uses its matching Ubuntu base, and configures version-independent compiler aliases plus SDK and archiver paths derived from the pinned image. The Docker image build tests compiling, linking and archiving for both CPU architectures and checks its universal probe with `lipo`. `make mac-app` now stops if compilation, universal-binary validation, or an asset copy fails.
+
+Verified the exact image's tool and SDK paths by inspecting its registry layer, and injected a compiler failure into the Make recipe with a stale binary present: packaging did not run. Both Linux test suites passed again (52 default, 53 GPU). The actual revised Docker cross-build and native Mac testing remain pending; Docker integration was unavailable locally.

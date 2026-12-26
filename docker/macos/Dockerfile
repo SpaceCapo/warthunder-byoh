@@ -1,45 +1,55 @@
-# Stage 1: pull the osxcross distroless image just to get the SDK + toolchain.
-FROM crazymax/osxcross:latest-ubuntu AS osxcross
-
-# Stage 2: Ubuntu base with bash, Rust, and the osxcross tools copied in.
-FROM ubuntu:24.04
+# Pin the osxcross image and match the Ubuntu base it was built on.
+# Upstream revision 8ff04bcd ships SDK 26.5 and builds on Ubuntu 26.04.
+FROM crazymax/osxcross:latest-ubuntu@sha256:b5f18b2cf1a8e7b45c746db8a48d0e88a48e995cbb23d6d0fa06f55b9a939e34 AS osxcross
+FROM ubuntu:26.04
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential curl ca-certificates git \
         libssl-dev pkg-config \
-        libclang-dev clang cmake \
+        libclang-dev clang lld cmake \
         libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
     && rm -rf /var/lib/apt/lists/*
 
-# Copy the entire osxcross installation from the distroless image.
-# It lives at /osxcross in that image.
 COPY --from=osxcross /osxcross /osxcross
-
-# Put the cross toolchain on PATH and register its shared libs.
 ENV PATH=/osxcross/bin:$PATH
-ENV SDKROOT=/osxcross/SDK/MacOSX26.1.sdk
+ENV SDKROOT=/opt/MacOSX.sdk
 
-RUN echo /osxcross/lib > /etc/ld.so.conf.d/osxcross.conf && ldconfig
+# o64/oa64 are osxcross's version-independent compiler aliases. Give the
+# SDK and cctools archivers stable names too, since cc-rs consumes them.
+RUN set -eux; \
+    set -- /osxcross/SDK/MacOSX*.sdk; \
+    test "$#" -eq 1; test -d "$1"; ln -s "$1" "$SDKROOT"; \
+    for arch in x86_64 aarch64; do \
+        set -- /osxcross/bin/"$arch"-apple-darwin[0-9]*-ar; \
+        test "$#" -eq 1; test -x "$1"; \
+        ln -s "$1" "/usr/local/bin/osxcross-$arch-ar"; \
+    done; \
+    echo /osxcross/lib > /etc/ld.so.conf.d/osxcross.conf; ldconfig
 
-# Install Rust (stable) and the macOS cross-compilation targets.
+ENV CC_x86_64_apple_darwin=o64-clang \
+    CXX_x86_64_apple_darwin=o64-clang++ \
+    AR_x86_64_apple_darwin=osxcross-x86_64-ar \
+    CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=o64-clang \
+    CC_aarch64_apple_darwin=oa64-clang \
+    CXX_aarch64_apple_darwin=oa64-clang++ \
+    AR_aarch64_apple_darwin=osxcross-aarch64-ar \
+    CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=oa64-clang
+
+# Fail while building the image if the wrappers, SDK or libraries are unusable.
+RUN set -eux; \
+    printf 'int main(void) { return 0; }\n' > /tmp/macos-probe.c; \
+    o64-clang -c /tmp/macos-probe.c -o /tmp/macos-x64.o; \
+    oa64-clang -c /tmp/macos-probe.c -o /tmp/macos-arm64.o; \
+    osxcross-x86_64-ar rcs /tmp/macos-x64.a /tmp/macos-x64.o; \
+    osxcross-aarch64-ar rcs /tmp/macos-arm64.a /tmp/macos-arm64.o; \
+    o64-clang /tmp/macos-x64.o -o /tmp/macos-x64; \
+    oa64-clang /tmp/macos-arm64.o -o /tmp/macos-arm64; \
+    lipo -create /tmp/macos-x64 /tmp/macos-arm64 -output /tmp/macos-universal; \
+    lipo /tmp/macos-universal -verify_arch x86_64 arm64; \
+    rm -f /tmp/macos-probe.c /tmp/macos-x64* /tmp/macos-arm64* /tmp/macos-universal
+
 RUN curl https://sh.rustup.rs -sSf | sh -s -- -y
 ENV PATH=/root/.cargo/bin:$PATH
-RUN rustup default stable \
-    && rustup target add x86_64-apple-darwin aarch64-apple-darwin || true
-
-# Tell the `cc` crate which compiler to use for each darwin target.
-# The crate checks CC_<target_underscored> first.
-ENV CC_x86_64_apple_darwin=x86_64-apple-darwin25.1-clang
-ENV CXX_x86_64_apple_darwin=x86_64-apple-darwin25.1-clang++
-ENV AR_x86_64_apple_darwin=x86_64-apple-darwin25.1-ar
-ENV CC_aarch64_apple_darwin=aarch64-apple-darwin25.1-clang
-ENV CXX_aarch64_apple_darwin=aarch64-apple-darwin25.1-clang++
-ENV AR_aarch64_apple_darwin=aarch64-apple-darwin25.1-ar
-
-# Ensure Cargo/rustc uses the osxcross wrapper as the linker for the
-# darwin targets. This makes rustc invoke the correct cross-compiler
-# which understands macOS-specific flags like `-framework` and `-arch`.
-ENV CARGO_TARGET_X86_64_APPLE_DARWIN_LINKER=x86_64-apple-darwin25.1-clang
-ENV CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER=aarch64-apple-darwin25.1-clang
+RUN rustup target add x86_64-apple-darwin aarch64-apple-darwin
 
 WORKDIR /work
