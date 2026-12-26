@@ -64,20 +64,26 @@ struct OverlayArgs {
     /// Keep the console window visible for debug output (Windows only).
     #[arg(long)]
     debug: bool,
+
+    /// Run the Linux HUD as an X11 overlay (requires Xorg or XWayland).
+    #[cfg(all(target_os = "linux", feature = "gpu"))]
+    #[arg(long)]
+    x11: bool,
 }
 
 /// Parse CLI args, apply any path overrides to core_client, and store the
 /// debug flag in a static so `setup_console()` can read it.
-fn parse_overlay_args() {
+fn parse_overlay_args() -> OverlayArgs {
     use clap::Parser;
     let args = OverlayArgs::parse();
-    if let Some(p) = args.fm_dir {
-        core_client::set_fm_root(p);
+    if let Some(p) = &args.fm_dir {
+        core_client::set_fm_root(p.clone());
     }
-    if let Some(p) = args.config_dir {
-        core_client::set_config_dir(p);
+    if let Some(p) = &args.config_dir {
+        core_client::set_config_dir(p.clone());
     }
     let _ = DEBUG_MODE.set(args.debug);
+    args
 }
 
 static DEBUG_MODE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -190,6 +196,8 @@ struct GpuApp {
     windows: HashMap<WindowId, GpuWinState>,
     ctx: Option<render_gpu::GpuContext>,
     instance: wgpu::Instance,
+    /// Native Wayland toplevels are movable panels, not positioned HUD overlays.
+    wayland_detached: bool,
     click_through: bool,
     last_redraw: Instant,
     /// Generation seen on the last redraw — used to skip identical frames.
@@ -271,6 +279,7 @@ impl GpuApp {
         indicators_path: Option<PathBuf>,
         setup_needs: Option<core_client::SetupNeeds>,
         pending_app_update: Arc<std::sync::Mutex<Option<(String, String)>>>,
+        wayland_detached: bool,
     ) -> Self {
         let fm_update_deferred = setup_needs.as_ref().map_or(false, |n| n.any());
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::default());
@@ -281,6 +290,7 @@ impl GpuApp {
             windows: HashMap::new(),
             ctx: None,
             instance,
+            wayland_detached,
             click_through: false,
             last_redraw: Instant::now(),
             last_gen: u64::MAX, // force first redraw
@@ -312,6 +322,14 @@ impl GpuApp {
 
 #[cfg(feature = "gpu")]
 impl GpuApp {
+    #[cfg(target_os = "linux")]
+    fn apply_linux_hud_input(&self) {
+        let click_through = self.click_through || !self.overlays_visible;
+        for ws in self.windows.values() {
+            platform::set_click_through(&ws.window, click_through);
+        }
+    }
+
     /// Flush in-memory positions to `indicators.json` if any window was moved.
     /// Clears the dirty flag on success or after logging the error.
     fn save_positions_if_dirty(&mut self) {
@@ -392,15 +410,18 @@ impl GpuApp {
         for (idx, wd) in defs.iter().enumerate() {
             let w = wd.computed_width() as f32;
             let h = wd.computed_height() as f32;
-            #[cfg_attr(target_os = "windows", allow(unused_mut))]
             let mut attrs = WindowAttributes::default()
                 .with_title(format!("WT {}", wd.id))
-                .with_decorations(false)
-                .with_window_level(WindowLevel::AlwaysOnTop)
-                .with_inner_size(LogicalSize::new(w, h))
-                .with_position(LogicalPosition::new(wd.x, wd.y));
-            #[cfg(not(target_os = "windows"))]
-            { attrs = attrs.with_transparent(true); }
+                .with_inner_size(LogicalSize::new(w, h));
+            if self.wayland_detached {
+                attrs = attrs.with_title(format!("War Thunder BYOH — {}", wd.id));
+            } else {
+                attrs = attrs.with_decorations(false)
+                    .with_window_level(WindowLevel::AlwaysOnTop)
+                    .with_position(LogicalPosition::new(wd.x, wd.y));
+                #[cfg(not(target_os = "windows"))]
+                { attrs = attrs.with_transparent(true); }
+            }
 
             let window = match event_loop.create_window(attrs) {
                 Ok(w) => Arc::new(w),
@@ -463,8 +484,11 @@ impl GpuApp {
                 // Use the first overlay window's position as a hint so the
                 // settings window opens on the same monitor as the game — this
                 // ensures it appears in the correct per-monitor taskbar.
-                let hint_pos = self.window_defs.first()
-                    .map(|wd| LogicalPosition::new(wd.x, wd.y));
+                let hint_pos = if self.wayland_detached {
+                    None
+                } else {
+                    self.window_defs.first().map(|wd| LogicalPosition::new(wd.x, wd.y))
+                };
                 self.settings_win = settings::SettingsWindow::new(
                     event_loop,
                     &self.instance,
@@ -480,6 +504,7 @@ impl GpuApp {
                     core_client::config_dir(),
                     core_client::fm_dir(),
                     hint_pos,
+                    self.wayland_detached,
                 );
                 if let Some(sw) = self.settings_win.as_ref() {
                     sw.window.set_window_icon(app_icon());
@@ -615,6 +640,13 @@ impl ApplicationHandler for GpuApp {
                     if let Some(mut sw) = self.settings_win.take() {
                         sw.render(ctx);
                         let exit = sw.exit_requested;
+                        #[cfg(target_os = "linux")]
+                        if let Some(click_through) = sw.hud_click_through {
+                            if click_through != self.click_through {
+                                self.click_through = click_through;
+                                self.apply_linux_hud_input();
+                            }
+                        }
                         self.settings_win = Some(sw);
                         exit
                     } else { false }
@@ -637,7 +669,7 @@ impl ApplicationHandler for GpuApp {
             }
 
             // Track position changes from left-click drags so we can persist them.
-            WindowEvent::Moved(pos) => {
+            WindowEvent::Moved(pos) if !self.wayland_detached => {
                 // Extract scale + idx without holding a borrow across the
                 // mutable window_defs access.
                 let move_info = self.windows.get(&id)
@@ -666,10 +698,19 @@ impl ApplicationHandler for GpuApp {
 
             WindowEvent::KeyboardInput { event: ref key_event, .. }
                 if key_event.state == ElementState::Pressed
-                    && key_event.physical_key == PhysicalKey::Code(KeyCode::Insert) =>
+                    && key_event.physical_key == PhysicalKey::Code(KeyCode::Insert)
+                    && (!cfg!(target_os = "linux") || !key_event.repeat) =>
             {
                 self.click_through = !self.click_through;
                 let ct = self.click_through;
+                #[cfg(target_os = "linux")]
+                {
+                    if let Some(sw) = self.settings_win.as_mut() {
+                        sw.hud_click_through = Some(ct);
+                    }
+                    self.apply_linux_hud_input();
+                }
+                #[cfg(not(target_os = "linux"))]
                 for ws in self.windows.values() {
                     platform::set_click_through(&ws.window, ct);
                 }
@@ -680,8 +721,11 @@ impl ApplicationHandler for GpuApp {
                 state: ElementState::Pressed,
                 button: MouseButton::Left, ..
             } => {
+                if cfg!(target_os = "linux") && !self.overlays_visible {
+                    return;
+                }
                 if let Some(ws) = self.windows.get(&id) {
-                    if !self.click_through {
+                    if !self.click_through && !self.wayland_detached {
                         let _ = ws.window.drag_window();
                     }
                 }
@@ -716,10 +760,11 @@ impl ApplicationHandler for GpuApp {
 
                     #[cfg(not(target_os = "windows"))]
                     GpuTarget::Surface(state) => {
-                        match render_gpu::render_surface(ctx, state, rows, blink, win_style) {
+                        match render_gpu::render_surface(ctx, state, &ws.window, rows, blink, win_style) {
                             Ok((needed_w, needed_h)) => {
-                                // Resize the window whenever content dimensions change.
-                                if needed_w != state.width || needed_h != state.height {
+                                // Detached panels keep the user's size instead of
+                                // resizing with every telemetry change.
+                                if !self.wayland_detached && (needed_w != state.width || needed_h != state.height) {
                                     let _ = ws.window.request_inner_size(
                                         winit::dpi::PhysicalSize::new(needed_w, needed_h),
                                     );
@@ -778,20 +823,22 @@ impl ApplicationHandler for GpuApp {
         let mission_ok  = self.mission_running.load(std::sync::atomic::Ordering::Relaxed);
         let byoh_fg     = self.byoh_foreground;
 
+        // On X11, dragging or pressing Insert can focus the HUD itself. Keep
+        // an already visible HUD up while editing it, but don't reveal a hidden one.
+        let editing_hud = cfg!(target_os = "linux") && !self.wayland_detached
+            && self.overlays_visible && !self.click_through
+            && self.windows.values().any(|ws| ws.window.has_focus());
         let should_show = {
             let cfg = self.app_config.read().map(|g| g.clone()).unwrap_or_default();
-            if cfg.always_show {
-                true
-            } else {
-                let show = wt_fg || (cfg.show_when_byoh_foreground && byoh_fg);
-                let hide = cfg.only_during_mission && !mission_ok;
-                show && !hide
-            }
+            let focused = wt_fg || (cfg.show_when_byoh_foreground && byoh_fg) || editing_hud;
+            hud_content_visible(self.wayland_detached, focused, mission_ok, &cfg)
         };
 
         let focus_changed = should_show != self.overlays_visible;
         if focus_changed {
             self.overlays_visible = should_show;
+            #[cfg(target_os = "linux")]
+            self.apply_linux_hud_input();
             // On macOS the overlay window physically stays at level 1000 even
             // when its content is transparent, which blocks mouse input for
             // everything beneath it.  Sync level and ignore-mouse-events with
@@ -869,9 +916,71 @@ impl ApplicationHandler for GpuApp {
 
 }
 
+/// Native Wayland panels don't track another application's focus. The mission
+/// filter still applies unless the user has explicitly chosen Always Show.
+#[cfg(feature = "gpu")]
+fn hud_content_visible(detached: bool, focused: bool, mission: bool, cfg: &core_client::AppConfig) -> bool {
+    cfg.always_show || ((detached || focused) && (!cfg.only_during_mission || mission))
+}
+
+#[cfg(all(test, feature = "gpu", target_os = "linux"))]
+mod linux_hud_tests {
+    use super::hud_content_visible;
+
+    #[test]
+    fn detached_panels_do_not_require_game_focus() {
+        let mut cfg = core_client::AppConfig::default();
+        assert!(!hud_content_visible(false, false, false, &cfg));
+        assert!(hud_content_visible(false, true, false, &cfg));
+        assert!(hud_content_visible(true, false, false, &cfg));
+
+        cfg.only_during_mission = true;
+        assert!(!hud_content_visible(true, false, false, &cfg));
+        assert!(hud_content_visible(true, false, true, &cfg));
+
+        cfg.always_show = true;
+        assert!(hud_content_visible(true, false, false, &cfg));
+        assert!(hud_content_visible(false, false, false, &cfg));
+    }
+}
+
 /// Entry point for the GPU overlay path.
 #[cfg(feature = "gpu")]
-fn run_gpu_mode() {
+fn run_gpu_mode(args: OverlayArgs) {
+    let mut builder = EventLoop::builder();
+    #[cfg(target_os = "linux")]
+    if args.x11 {
+        use winit::platform::x11::EventLoopBuilderExtX11;
+        builder.with_x11();
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = args;
+    let event_loop = match builder.build() {
+        Ok(event_loop) => event_loop,
+        Err(e) => {
+            eprintln!("[gpu] could not open a desktop display: {e}");
+            #[cfg(target_os = "linux")]
+            if args.x11 {
+                eprintln!("[gpu] --x11 requires a working Xorg or XWayland display. Omit it to use native Wayland.");
+            }
+            std::process::exit(1);
+        }
+    };
+
+    #[cfg(target_os = "linux")]
+    let wayland_detached = {
+        use winit::platform::wayland::EventLoopExtWayland;
+        let detached = event_loop.is_wayland();
+        if detached {
+            eprintln!("[gpu] Wayland: using detached panels; use --x11 for a composited X11/XWayland overlay");
+        } else {
+            eprintln!("[gpu] X11: using overlay windows");
+        }
+        detached
+    };
+    #[cfg(not(target_os = "linux"))]
+    let wayland_detached = false;
+
     #[cfg(target_os = "macos")]
     if let Err(e) = core_client::seed_macos_fm() {
         eprintln!("[setup] could not seed bundled FM database: {e}");
@@ -1021,9 +1130,12 @@ fn run_gpu_mode() {
                     }
                 }
 
-                // Update foreground flag each tick.
-                let fg = platform::is_warthunder_foreground();
-                wt_fg.store(fg, std::sync::atomic::Ordering::Relaxed);
+                // Native Wayland doesn't expose other apps' focus. Detached
+                // panels don't need a foreground probe (including XWayland's).
+                if !wayland_detached {
+                    let fg = platform::is_warthunder_foreground();
+                    wt_fg.store(fg, std::sync::atomic::Ordering::Relaxed);
+                }
 
                 // Poll mission status at ~1 Hz.
                 if last_mission_poll.elapsed() >= std::time::Duration::from_millis(1000) {
@@ -1044,7 +1156,6 @@ fn run_gpu_mode() {
         });
     }
 
-    let event_loop = EventLoop::new().expect("event loop");
     event_loop
         .run_app(&mut GpuApp::new(
             shared,
@@ -1063,6 +1174,7 @@ fn run_gpu_mode() {
             indicators_path,
             Some(setup_needs),
             pending_app_update,
+            wayland_detached,
         ))
         .expect("run app");
 }
@@ -1089,12 +1201,12 @@ fn setup_console() {
 
 #[cfg(feature = "gpu")]
 fn main() {
-    parse_overlay_args();
+    let args = parse_overlay_args();
     eprintln!("warthunder-byoh {}", env!("BYOH_BUILD_VERSION"));
     #[cfg(feature = "windows-glue")]
     setup_console();
     let _instance_guard = acquire_single_instance();
-    run_gpu_mode();
+    run_gpu_mode(args);
 }
 
 // ─── Windows GDI render path ──────────────────────────────────────────────────
