@@ -380,9 +380,11 @@ The `data/fm/` directory contains two CSV databases generated from game datamine
 
 ### Automatic Updates
 
-On startup the overlay checks the [warthunder-byo-fm](https://github.com/SpaceCapo/warthunder-byo-fm) GitHub releases for a newer FM database. If one is available it downloads and extracts it into the `fm/` directory next to the executable — no user action required. The current local version is shown in the settings window (GPU build) or printed to the console on startup.
+On startup the overlay checks the [warthunder-byo-fm](https://github.com/SpaceCapo/warthunder-byo-fm) GitHub releases for a newer FM database. GPU builds offer the update in Settings; the Windows GDI build can update automatically. The current local version is shown in Settings or printed to the console on startup.
 
-If the check fails (no internet, GitHub down, etc.) the overlay continues normally with whatever FM data is already on disk.
+On macOS, the packaged `.app` uses its bundled database to seed `~/Library/Application Support/warthunder-byoh/` on first launch. This works offline and doesn't replace an existing database. The app loads and updates the writable copy, not the copy inside the bundle. Windows and Linux release builds use the `fm/` directory next to the executable by default. `--fm-dir` points to an alternate FM root containing `version_tag` and the `fm/` CSV subdirectory.
+
+If the update check fails, the overlay continues with the FM data already on disk.
 
 To force a manual update outside the overlay:
 

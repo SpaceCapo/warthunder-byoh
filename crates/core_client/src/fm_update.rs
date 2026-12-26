@@ -22,8 +22,11 @@ const RELEASES_API: &str =
 
 // ── Directory resolution ──────────────────────────────────────────────────────
 
-/// Return the FM *base* directory: `<exe_dir>/fm/` when the exe is *not*
-/// inside a `target/` build directory, otherwise `data/fm/` (for development).
+/// Alias for the active FM root used by the loader, setup and updater.
+pub use crate::fm_root_dir as fm_base_dir;
+
+/// Return the default executable-relative FM root: `<exe_dir>/fm/` when the
+/// exe is outside a `target/` build directory, otherwise `data/fm/`.
 ///
 /// The directory is **not** required to already exist — `check_and_update_fm`
 /// will create it on first run.
@@ -37,7 +40,7 @@ const RELEASES_API: &str =
 ///   version        <- game version string, e.g. "2.55.1.88"
 ///   version_tag    <- release tag, e.g. "v2.55.1.88"
 /// ```
-pub fn fm_base_dir() -> PathBuf {
+pub(crate) fn exe_relative_fm_root() -> PathBuf {
     if let Ok(exe) = std::env::current_exe() {
         let exe_dir = exe.parent().unwrap_or(Path::new("."));
         // Treat any path that contains a "target" component as a dev/build
