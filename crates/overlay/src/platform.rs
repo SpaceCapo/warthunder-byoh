@@ -331,18 +331,15 @@ pub fn hide_from_taskbar(window: &winit::window::Window) {
                     let sel_level = sel_registerName(b"setLevel:\0".as_ptr() as *const std::ffi::c_char);
                     send_i64(ns_window, sel_level, 1000); // NSScreenSaverWindowLevel
 
-                    // collectionBehavior flags:
-                    //   NSWindowCollectionBehaviorCanJoinAllSpaces  = 1 << 0  (1)
-                    //     -> overlay follows the user across all Spaces
-                    //   NSWindowCollectionBehaviorStationary        = 1 << 4  (16)
-                    //     -> pinned; not moved by Exposé / Mission Control
-                    //   NSWindowCollectionBehaviorTransient         = 1 << 7  (128)
-                    //     -> excluded from the Dock window list and Mission Control
-                    //   NSWindowCollectionBehaviorFullScreenAuxiliary = 1 << 8 (256)
-                    //     -> visible while another app is in fullscreen
-                    let behavior: usize = (1 << 0) | (1 << 4) | (1 << 7) | (1 << 8);
+                    // Join the game's fullscreen Space as an auxiliary window, not
+                    // as a fullscreen primary. AppKit disallows setting both flags.
+                    use objc2_app_kit::NSWindowCollectionBehavior as Behavior;
+                    let behavior = Behavior::CanJoinAllSpaces
+                        | Behavior::Stationary
+                        | Behavior::IgnoresCycle
+                        | Behavior::FullScreenAuxiliary;
                     let sel_cb = sel_registerName(b"setCollectionBehavior:\0".as_ptr() as *const std::ffi::c_char);
-                    send_usize(ns_window, sel_cb, behavior);
+                    send_usize(ns_window, sel_cb, behavior.bits());
                 }
             }
         }

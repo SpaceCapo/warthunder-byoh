@@ -189,6 +189,8 @@ docker run --rm -v "$(pwd)":/work -w /work \
 
 **Notes for Agents**
 
+- Cross-platform review at `b9062e7`: reviewed the shipped GPU HUD separately from the Linux CLI variants, with Windows behavior and the 16 ms poller as constraints. Linux default workspace tests passed (48 tests); the explicit GPU test target compiled but has no overlay tests. No live War Thunder or macOS/Windows desktop validation.
+- macOS follow-up (`feature/mac-fixes`): fixed AppKit fullscreen flags and offline seeding of packaged flight-model data without changing Windows defaults or the 16 ms poller. Linux default and GPU workspace suites passed (52 tests each); native macOS smoke test pending. See `warthunder-byoh-cross-platform-hud-investigation.md`.
 - When you begin a task, update this file with your assumptions and what you tested.
 - Use the lucasvmx repo as the source of truth for endpoint names and request/response shapes. If you find discrepancies, document them and capture sample responses as fixtures.
 - Prioritize small, well-tested patches. Avoid large sweeping changes without tests or documented rollout steps.

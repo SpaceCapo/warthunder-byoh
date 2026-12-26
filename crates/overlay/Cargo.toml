@@ -40,7 +40,10 @@ egui-winit    = { version = "0.30", optional = true, default-features = false }
 [target.'cfg(target_os = "linux")'.dependencies]
 x11rb = { version = "0.13", default-features = false }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.2.2", default-features = false, features = ["NSWindow"], optional = true }
+
 [features]
 render = []
 windows-glue = ["windows"]
-gpu = ["dep:wgpu", "dep:glyphon", "dep:pollster", "dep:egui", "dep:egui-wgpu", "dep:egui-winit", "render"]
+gpu = ["dep:wgpu", "dep:glyphon", "dep:pollster", "dep:egui", "dep:egui-wgpu", "dep:egui-winit", "dep:objc2-app-kit", "render"]

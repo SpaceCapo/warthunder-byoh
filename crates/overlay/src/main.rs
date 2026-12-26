@@ -872,6 +872,10 @@ impl ApplicationHandler for GpuApp {
 /// Entry point for the GPU overlay path.
 #[cfg(feature = "gpu")]
 fn run_gpu_mode() {
+    #[cfg(target_os = "macos")]
+    if let Err(e) = core_client::seed_macos_fm() {
+        eprintln!("[setup] could not seed bundled FM database: {e}");
+    }
     let setup_needs = core_client::check_setup_needs();
     let window_defs = core_client::load_window_defs(None);
     // Resolve the path now (load_window_defs may have just seeded the file from

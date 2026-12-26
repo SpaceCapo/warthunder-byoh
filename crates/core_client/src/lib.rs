@@ -55,6 +55,11 @@ pub use fm_update::{
     fm_base_dir, read_fm_version_tag,
 };
 
+#[cfg(any(target_os = "macos", test))]
+mod fm_seed;
+#[cfg(target_os = "macos")]
+pub use fm_seed::seed_macos_fm;
+
 pub mod app_update;
 pub use app_update::check_app_update_available;
 
@@ -1169,7 +1174,7 @@ fn default_fm_root_dir() -> PathBuf {
     //
     // The previous guard (`root.join("fm").exists()`) failed on first run
     // because the `fm/` sub-directory hasn't been created yet.
-    fm_update::fm_base_dir()
+    fm_update::exe_relative_fm_root()
 }
 
 // ── First-run setup helpers ───────────────────────────────────────────────────
